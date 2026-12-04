@@ -4,7 +4,11 @@
 Single-lead signal processing and a small neural network, running entirely in the browser, offline.
 
 **Live:** <https://qkrrkdhzdl-arch.github.io/41st-strip/> ·
-**Built for:** AI for Medicine: A Global Student Hackathon on the Future of Care (Open Health AI Collective), December 2026.
+**Demo video (2:38):** <https://youtu.be/O8Bo5BX0u68> ·
+**Devpost:** <https://devpost.com/software/41st-strip-ecg-queue-triage>
+
+Built for *AI for Medicine: A Global Student Hackathon on the Future of Care*
+(Open Health AI Collective), December 2026 — submitted 4 Dec 2026.
 
 ---
 
