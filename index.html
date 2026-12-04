@@ -1,0 +1,232 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>41st Strip — ECG queue triage in the browser</title>
+<meta name="description" content="Re-orders an overnight ECG queue so the strip with ventricular beats is read first. Single-lead signal processing and a small neural network, running entirely offline in the browser.">
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='7' fill='%230b1220'/><path d='M4 20h5l3-9 4 14 3-7h9' fill='none' stroke='%2322d3ee' stroke-width='2.4' stroke-linejoin='round' stroke-linecap='round'/></svg>">
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+
+<header class="topbar">
+  <div class="brand">
+    <span class="mark" aria-hidden="true"><svg viewBox="0 0 40 40"><rect width="40" height="40" rx="9" fill="#0f172a"/><path d="M5 25h6l3.4-11 4.6 18 3.6-9H35" fill="none" stroke="#22d3ee" stroke-width="2.6" stroke-linejoin="round" stroke-linecap="round"/></svg></span>
+    <div class="brand-text">
+      <h1>41st Strip</h1>
+      <p>an overnight ECG queue, re-ordered by who needs the read first</p>
+    </div>
+  </div>
+  <nav class="tabs" role="tablist">
+    <button class="tab is-on" role="tab" data-view="queue">Queue</button>
+    <button class="tab" role="tab" data-view="eval">Evaluation</button>
+    <button class="tab" role="tab" data-view="method">Method</button>
+  </nav>
+  <div class="chip" title="No network calls after load">offline · nothing leaves this page</div>
+</header>
+
+<main>
+  <!-- ============================= QUEUE ============================= -->
+  <section class="view is-on" id="view-queue">
+    <div class="queue-panel">
+      <div class="panel-head">
+        <div>
+          <h2>Overnight queue</h2>
+          <p><b id="q-count">24</b> strips · 1 lead · 360 Hz · MIT-BIH held-out records ·
+             <span id="q-status">not scored yet</span></p>
+        </div>
+        <div class="controls">
+          <label class="switch" title="Toggle to compare with an unprioritised queue">
+            <input type="checkbox" id="sort-model" checked>
+            <span>priority order</span>
+          </label>
+          <button class="btn primary" id="run">Run triage</button>
+          <button class="btn ghost" id="reveal" disabled>Reveal reference</button>
+        </div>
+      </div>
+
+      <div class="legend-row">
+        <span class="legend"><i class="dot clear"></i>clear</span>
+        <span class="legend"><i class="dot flagged"></i>flagged</span>
+        <span class="legend"><i class="dot critical"></i>critical (2+ ventricular in a row)</span>
+        <span class="budget-note" id="budget-note">reader sees 6 of 24 before the shift ends</span>
+      </div>
+
+      <ol class="queue" id="queue-list"></ol>
+
+      <div class="panel-foot">
+        <div class="budget">
+          <span>review budget</span>
+          <input type="range" id="budget" min="3" max="24" value="6" step="1">
+          <b><span id="budget-val">6</span> of 24</b>
+        </div>
+        <div class="catch" id="catch"></div>
+      </div>
+    </div>
+
+    <aside class="detail" id="detail">
+      <div class="detail-empty" id="detail-empty">
+        <p>Pick a strip to see the signal.</p>
+        <p class="hint">Every strip is scored by detecting beats, measuring them and
+        classifying each beat as normal, supraventricular, ventricular or other.</p>
+      </div>
+      <div class="detail-body" id="detail-body" hidden>
+        <div class="detail-head">
+          <div>
+            <h3><span id="d-id">S01</span> <span class="pill" id="d-pill">clear</span></h3>
+            <p class="meta" id="d-meta">MIT-BIH 200 · 18:00–18:40</p>
+          </div>
+          <div class="detail-actions">
+            <button class="btn tiny" id="d-prev">←</button>
+            <button class="btn tiny" id="d-next">→</button>
+          </div>
+        </div>
+
+        <div class="wave-wrap">
+          <canvas id="wave" height="240"></canvas>
+          <div class="wave-axis"><span>0 s</span><span>10 s</span><span>20 s</span><span>30 s</span><span>40 s</span></div>
+        </div>
+
+        <div class="tiles">
+          <div class="tile"><span>beats detected</span><b id="t-beats">–</b></div>
+          <div class="tile"><span>ventricular calls</span><b id="t-vcalls">–</b></div>
+          <div class="tile"><span>ventricular burden</span><b id="t-burden">–</b></div>
+          <div class="tile"><span>longest run</span><b id="t-run">–</b></div>
+        </div>
+
+        <div class="beatline">
+          <div class="beatline-head"><span>beat-by-beat P(ventricular)</span><span id="d-ms"></span></div>
+          <canvas id="beatline" height="64"></canvas>
+        </div>
+
+        <div class="reveal-box" id="reveal-box" hidden>
+          <span class="rb-label">reference annotations</span>
+          <span id="rb-text">–</span>
+        </div>
+
+        <div class="try">
+          <label for="csv" class="btn tiny">Load a strip (.csv)</label>
+          <input type="file" id="csv" accept=".csv,.txt" hidden>
+          <span class="hint">one column of mV at 360 Hz, header optional — read locally, never uploaded</span>
+        </div>
+      </div>
+    </aside>
+  </section>
+
+  <!-- =========================== EVALUATION =========================== -->
+  <section class="view" id="view-eval">
+    <div class="doc">
+      <p class="eyebrow">held-out evaluation · 22 records never seen in training</p>
+      <h2>The model is measured on records it has never seen</h2>
+      <p class="lead">Training used the 22 records of the DS1 split. Everything below is the
+        DS2 split — 22 different patients, <span id="lead-beats">49 558</span> beats, one pass, no tuning on the test set.</p>
+
+      <div class="kpis" id="kpis"></div>
+
+      <h3>Beat level — AAMI classes</h3>
+      <table class="tbl" id="beat-table"></table>
+      <p class="note" id="beat-note"></p>
+
+      <h3>Strip level — the unit the queue actually ranks</h3>
+      <p>A queue item is one 40-second strip. Scoring strips instead of records is what a
+        reader sees, so the strip is what we evaluate.</p>
+      <table class="tbl" id="strip-table"></table>
+
+      <h3>Does the queue get better?</h3>
+      <p>2 000 simulated queues of 24 strips (6 of them with ≥5 annotated ventricular beats),
+        each with an 6-strip review budget. Model order versus a random order over the same strips.</p>
+      <div class="queue-compare" id="queue-compare"></div>
+
+      <h3>Who benefits, and who could be harmed</h3>
+      <div class="cols">
+        <div><h4>Benefits</h4><ul>
+          <li>A single reader covering an overnight tape queue sees the ventricular strips in
+            the first minutes instead of after forty normal ones.</li>
+          <li>Runs on a laptop with no network and no patient data leaving the machine, which is
+            what a small clinic can actually deploy.</li>
+          <li>The score is a probability per beat, not a verdict: a reader can see which beats
+            drove the ranking.</li>
+        </ul></div>
+        <div><h4>Harm</h4><ul>
+          <li><b>False negatives:</b> one held-out strip with 23 annotated PVCs scores 4 %
+            burden — a ventricular rhythm the model reads as normal. A triage tool that misses
+            it is worse than no tool if the reader trusts the order.</li>
+          <li><b>False positives</b> cost attention: 15 % of truly clear strips are flagged at
+            the default threshold, and 47 % of all strips are flagged — the reader still has to
+            look at many strips.</li>
+          <li><b>Population shift:</b> MIT-BIH is 47 patients, 1980s, two leads, one centre.
+            Nothing here is validated on a modern monitor, a wearable, or a different lead.</li>
+          <li><b>Not a diagnosis:</b> the model sees rhythm and beat shape only. It cannot see
+            ischaemia, infarction, QT prolongation or ST change.</li>
+        </ul></div>
+      </div>
+
+      <h3>What we would do with another month</h3>
+      <ul class="todo">
+        <li>Retrain with a 1-D convolutional model on the raw beat windows — the morphology
+          features are the bottleneck for the supraventricular class (Se 0.08).</li>
+        <li>Add a second lead and lead-fallback detection, since lead II is not always the best
+          lead and this pipeline assumes it.</li>
+        <li>Calibrate the per-strip score (isotonic regression on a held-out fold) so the number
+          shown to a reader means what it says.</li>
+        <li>Prospective evaluation on a modern monitor feed with a reader-in-the-loop timing
+          study — the only metric that matters for triage is time-to-read.</li>
+      </ul>
+
+      <p class="note">Recompute these numbers: <code>python pipeline/train.py</code>.
+        Verify the browser matches Python beat-for-beat: open <a href="selfcheck.html">selfcheck.html</a>.</p>
+    </div>
+  </section>
+
+  <!-- ============================ METHOD ============================ -->
+  <section class="view" id="view-method">
+    <div class="doc">
+      <p class="eyebrow">how it works</p>
+      <h2>Five steps, all of them in this tab</h2>
+      <ol class="steps">
+        <li><b>Filter.</b> 5–15 Hz zero-phase Butterworth band-pass (each biquad run forward and
+          backward), which keeps the QRS complex and drops baseline wander and T waves.</li>
+        <li><b>Find beats.</b> Pan–Tompkins style: derivative, square, 120 ms moving-window
+          integration, adaptive threshold from a decaying 2 s envelope, 200 ms refractory, and a
+          search-back pass for missed beats in long RR gaps.</li>
+        <li><b>Measure each beat.</b> 35 features: previous/next RR and their ratio to the
+          patient's running median, heart rate, QRS amplitude, slope, width at 25 % of peak,
+          pre-beat noise, area, polarity, and a 24-bin resampling of the beat window normalised
+          by its own amplitude.</li>
+        <li><b>Classify.</b> A 35–32–16–4 ReLU network trained on DS1 with balanced classes,
+          exported as 1 700 weights in <code>model.json</code> and evaluated in plain
+          JavaScript. No WebAssembly, no ONNX, no download at run time.</li>
+        <li><b>Rank.</b> Per strip: ventricular burden (mean P(ventricular)) orders the queue;
+          a flag is raised when P(any ventricular beat) ≥ 0.5 and the strip is called critical
+          when two or more consecutive beats exceed 0.5.</li>
+      </ol>
+
+      <h3>What is honestly not here</h3>
+      <ul class="todo">
+        <li>No patient data, no upload, no server: the app is a handful of static files.</li>
+        <li>The threshold 0.5 is a default, not a tuned operating point. The Evaluation tab
+          reports sensitivity and specificity at that exact value so a reader can move it.</li>
+        <li>The 24 strips in the queue are held-out DS2 data, picked to include both ventricular
+          and clear strips; the evaluation numbers use every strip of DS2, not this selection.</li>
+        <li>Detection quality is reported, not assumed: R-peak sensitivity 0.997 and positive
+          predictive value 0.991 against the cardiologist annotations, per record.</li>
+      </ul>
+
+      <h3>Data &amp; attribution</h3>
+      <ul class="todo">
+        <li>MIT-BIH Arrhythmia Database v1.0.0, Moody &amp; Mark, PhysioNet (ODC-BY 1.0).
+          Records used: the 44 with an MLII lead.</li>
+        <li>Pan–Tompkins QRS detection (1995) for the detector design; AAMI EC57 for the class
+          mapping.</li>
+        <li>Model and app written for AI for Medicine: A Global Student Hackathon (Open Health AI
+          Collective), December 2026. Source: <a id="repo-link" href="#">the repository</a>.</li>
+      </ul>
+    </div>
+  </section>
+</main>
+
+<script src="engine.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

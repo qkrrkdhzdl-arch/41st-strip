@@ -1,0 +1,84 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>41st Strip — self-check: browser vs Python</title>
+<link rel="stylesheet" href="styles.css">
+<style>
+  .wrap { max-width: 980px; margin: 0 auto; padding: 26px 4px 60px; }
+  .banner { border-radius: 14px; padding: 18px 20px; margin: 16px 0 22px; border: 1px solid var(--line); background: #0b1422; }
+  .banner.ok { border-color: #1d4a3f; background: linear-gradient(90deg, #0c1f1a, #0b1422); }
+  .banner.bad { border-color: #571f2b; background: linear-gradient(90deg, #1d0d13, #0b1422); }
+  .banner b { font-size: 26px; font-variant-numeric: tabular-nums; }
+  .sc { width: 100%; border-collapse: collapse; font-family: var(--mono); font-size: 12.5px; }
+  .sc th, .sc td { padding: 5px 8px; border-bottom: 1px solid var(--line); text-align: right; }
+  .sc th:first-child, .sc td:first-child { text-align: left; }
+  .sc th { color: var(--dim); font-weight: 500; text-transform: uppercase; font-size: 10.5px; letter-spacing: .05em; }
+  .ok-t { color: var(--green); }
+  .bad-t { color: var(--rose); }
+  code { font-family: var(--mono); }
+</style>
+</head>
+<body>
+<header class="topbar">
+  <div class="brand">
+    <span class="mark"><svg viewBox="0 0 40 40"><rect width="40" height="40" rx="9" fill="#0f172a"/><path d="M5 25h6l3.4-11 4.6 18 3.6-9H35" fill="none" stroke="#22d3ee" stroke-width="2.6" stroke-linejoin="round" stroke-linecap="round"/></svg></span>
+    <div class="brand-text"><h1>Self-check</h1><p>browser engine vs the Python reference, strip by strip</p></div>
+  </div>
+  <nav class="tabs"><a class="tab" href="index.html">← Back to the queue</a></nav>
+</header>
+<div class="wrap">
+  <p class="note">This page runs <code>analyseStrip()</code> from <code>engine.js</code> on the same 24
+  strips the app uses and compares the result with <code>expected.json</code>, which was written by
+  <code>pipeline/export_demo.py</code>. A match means the app's numbers come from the same pipeline
+  that produced the evaluation numbers in the README: identical R-peak sample positions, per-beat
+  probabilities within 1e-6, identical strip aggregates.</p>
+  <div class="banner" id="banner">running…</div>
+  <table class="sc" id="table"></table>
+</div>
+<script src="engine.js"></script>
+<script>
+const TOL = 1e-6;
+const dec = (b64) => {
+  const raw = atob(b64), n = raw.length / 2, out = new Float64Array(n);
+  for (let i = 0; i < n; i++) { let v = raw.charCodeAt(2*i) | (raw.charCodeAt(2*i+1) << 8); if (v >= 32768) v -= 65536; out[i] = v / 1000; }
+  return out;
+};
+(async () => {
+  const [model, strips, exp] = await Promise.all([
+    fetch('model.json').then(r => r.json()),
+    fetch('strips.json').then(r => r.json()),
+    fetch('expected.json').then(r => r.json()),
+  ]);
+  const M = prepareModel(model);
+  const rows = [], t0 = performance.now();
+  let pass = 0;
+  for (const s of strips.strips) {
+    const r = analyseStrip(dec(s.sig), M);
+    const e = exp[s.id];
+    let ok = r.peaks.length === e.peaks.length;
+    let maxPeak = 0, maxPv = 0;
+    if (ok) for (let i = 0; i < e.peaks.length; i++) maxPeak = Math.max(maxPeak, Math.abs(r.peaks[i] - e.peaks[i]));
+    if (maxPeak) ok = false;
+    if (e.pv.length === r.beats.length) {
+      for (let i = 0; i < e.pv.length; i++) maxPv = Math.max(maxPv, Math.abs(r.beats[i].pv - e.pv[i]));
+    } else ok = false;
+    if (maxPv > TOL) ok = false;
+    if (Math.abs(r.vFlag - e.v_flag) > 1e-5 || Math.abs(r.vBurden - e.v_burden) > 1e-5 || r.vRun !== e.v_run) ok = false;
+    if (ok) pass++;
+    rows.push(`<tr><td>${s.id}</td><td>MIT-BIH ${s.rec}</td><td>${r.beats.length}</td>
+      <td>${maxPeak} samples</td><td>${maxPv.toExponential(1)}</td>
+      <td>${(r.vBurden*100).toFixed(1)}%</td>
+      <td class="${ok ? 'ok-t' : 'bad-t'}">${ok ? 'match' : 'MISMATCH'}</td></tr>`);
+  }
+  document.getElementById('banner').className = 'banner ' + (pass === strips.strips.length ? 'ok' : 'bad');
+  document.getElementById('banner').innerHTML =
+    `<b>${pass} / ${strips.strips.length}</b> strips match the Python reference ·
+     ${((performance.now() - t0) / 1000).toFixed(1)} s in this tab`;
+  document.getElementById('table').innerHTML =
+    `<thead><tr><th>strip</th><th>record</th><th>beats</th><th>max Δ peak</th><th>max Δ P(V)</th><th>burden</th><th>result</th></tr></thead>
+     <tbody>${rows.join('')}</tbody>`;
+})();
+</script>
+</body>
+</html>
